@@ -100,6 +100,8 @@ env = { DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer" }
 - **macOS App** 用 `-destination 'platform=macOS'` 构建，然后直接运行 App 的可执行文件（`<App>.app/Contents/MacOS/<App>`）：输出显示在运行控制台里，**停止** 会退出 App。不会启动模拟器。
 - **同时支持两者的 App** 在模拟器上运行。把 **模拟器** 设为 `macos` 就改在 Mac 上运行。
 
+对 macOS App 点 **调试** 时，同样先构建，再由 lldb-dap 启动可执行文件；App 的输出显示在调试控制台里。
+
 ### 调试
 
 调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。

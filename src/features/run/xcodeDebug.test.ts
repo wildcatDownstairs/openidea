@@ -5,7 +5,7 @@ const { startRun, executeAction } = vi.hoisted(() => ({ startRun: vi.fn(), execu
 vi.mock("./store", () => ({ startRun }));
 vi.mock("@/platform/actions", () => ({ executeAction }));
 
-import { debugXcodeApp, launchedPid } from "./xcodeDebug";
+import { debugXcodeApp, launchedPid, macDebugLaunch } from "./xcodeDebug";
 
 const config = {
   id: "xcode:run:App.xcodeproj:App",
@@ -50,6 +50,33 @@ test("Debug launches the app suspended and attaches lldb-dap to its pid once", a
     },
     process: 7,
     runConfig: config,
+    show: false,
+  });
+});
+
+test("a macOS scheme's Debug launches the built executable under lldb-dap", async () => {
+  const mac = { ...config, env: { GREETING: "hello" } } as RunConfig;
+  const line = 'xcode-mac-debug: {"program":"/dd/App.app/Contents/MacOS/App","args":["--a","b c"]}';
+  expect(macDebugLaunch("xcode-mac-debug: not json")).toBeNull();
+  expect(launchedPid(line)).toBeNull();
+  startRun.mockImplementation(async (_c, _r, _b, options) => {
+    options.onLine("** BUILD SUCCEEDED **");
+    options.onLine(line);
+    return { runId: 7 };
+  });
+  await debugXcodeApp(mac, false);
+  expect(executeAction).toHaveBeenCalledTimes(1);
+  expect(executeAction).toHaveBeenCalledWith("debug.startConfig", {
+    config: {
+      ...mac,
+      kind: "native",
+      command: "/dd/App.app/Contents/MacOS/App",
+      args: ["--a", "b c"],
+      env: { NSUnbufferedIO: "YES", GREETING: "hello" },
+      debugAdapter: "lldb-dap",
+      params: {},
+    },
+    origin: mac,
     show: false,
   });
 });

@@ -341,11 +341,24 @@ fn announce_suspended(udid: &str, bundle_id: &str) -> String {
     )
 }
 
+/// The line a Debug of a macOS scheme prints after the build instead of running the app,
+/// followed by `{"program": …, "args": […]}`: the debugger launches that program itself.
+pub const MAC_DEBUG_MARKER: &str = "xcode-mac-debug: ";
+
 /// The script a macOS run executes: build, then become the app's executable, so its output
 /// reaches the console and a Stop's SIGINT reaches the app. Its arguments follow as `$@`.
-pub fn mac_launch_script(build_args: &[String], executable: &Path) -> String {
+/// With `debug` (the app's arguments) it only builds and prints the [`MAC_DEBUG_MARKER`] line.
+pub fn mac_launch_script(build_args: &[String], executable: &Path, debug: Option<&[String]>) -> String {
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
-    format!("set -e\nxcodebuild {} build\nexec {} \"$@\"\n", build.join(" "), sh_quote(&executable.to_string_lossy()))
+    let program = executable.to_string_lossy();
+    let then = match debug {
+        Some(args) => {
+            let launch = serde_json::json!({ "program": program, "args": args });
+            format!("printf '%s\\n' {}", sh_quote(&format!("{MAC_DEBUG_MARKER}{launch}")))
+        }
+        None => format!("exec {} \"$@\"", sh_quote(&program)),
+    };
+    format!("set -e\nxcodebuild {} build\n{then}\n", build.join(" "))
 }
 
 /// The `-destination` of a run of `params` on a Mac.
@@ -402,11 +415,10 @@ pub fn prepare(dir: &Path, cache_dir: &Path, config: &mut crate::RunConfig) -> I
         let args = build_args(params, Some(MAC_DESTINATION), &derived_data).map_err(IdeError::invalid)?;
         let executable = mac_executable(&show(&args)?).map_err(IdeError::invalid)?;
         let app_args = crate::import::split_args(params.get("arguments").map_or("", String::as_str));
+        let debug = params.get(WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
+        let script = mac_launch_script(&args, &executable, debug.then_some(app_args.as_slice()));
         config.command = "/bin/sh".into();
-        config.args = ["-c".to_owned(), mac_launch_script(&args, &executable), "xcode-run".to_owned()]
-            .into_iter()
-            .chain(app_args)
-            .collect();
+        config.args = ["-c".to_owned(), script, "xcode-run".to_owned()].into_iter().chain(app_args).collect();
         // Foundation buffers a GUI app's stdout when it is not a terminal; Xcode sets this too.
         config.env.entry("NSUnbufferedIO".to_owned()).or_insert_with(|| "YES".to_owned());
         return Ok(());
@@ -665,7 +677,7 @@ mod tests {
         );
         let build = ["-scheme".to_owned(), "It's".to_owned(), "-destination".to_owned(), "platform=macOS".to_owned()];
         let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", &mac_launch_script(&build, &exe), "xcode-run", "--greeting", "hi there"])
+            .args(["-c", &mac_launch_script(&build, &exe, None), "xcode-run", "--greeting", "hi there"])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
             .env("LOG", &log)
             .env("GREETING", "hello")
@@ -686,6 +698,30 @@ mod tests {
              GREETING=hello\n\
              stopped\n"
         );
+    }
+
+    /// A Debug only builds, then names the program and its arguments for the debugger.
+    #[cfg(unix)]
+    #[test]
+    fn mac_debug_script_builds_and_prints_the_program_to_launch() {
+        let exe = Path::new("/dd/It's.app/Contents/MacOS/It's");
+        let script =
+            mac_launch_script(&["-scheme".to_owned(), "App".to_owned()], exe, Some(&["--a".into(), "b c".into()]));
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("xcodebuild");
+        fs::write(&stub, "#!/bin/sh\necho built\n").unwrap();
+        fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "xcode-run", "--a", "b c"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let (built, line) = stdout.trim_end().split_once('\n').unwrap();
+        assert_eq!(built, "built");
+        let json: serde_json::Value = serde_json::from_str(line.strip_prefix(MAC_DEBUG_MARKER).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({ "program": "/dd/It's.app/Contents/MacOS/It's", "args": ["--a", "b c"] }));
     }
 
     /// Runs the script against stub `xcodebuild`, `xcrun` and `open` that log their arguments; the

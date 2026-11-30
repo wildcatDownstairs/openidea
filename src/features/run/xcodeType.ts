@@ -10,7 +10,8 @@ export const xcodeType: RunConfigTypeContribution = {
   label: "Xcode App",
   icon: "file-swift",
   description: "Build an Xcode scheme and run it on the iOS Simulator or the Mac",
-  // Debug launches the app suspended and attaches lldb-dap to it (`debugXcodeApp`).
+  // Debug launches the app suspended and attaches lldb-dap to it, or launches a macOS app
+  // under lldb-dap (`debugXcodeApp`).
   debugAdapter: "lldb-dap",
   fields: [
     {

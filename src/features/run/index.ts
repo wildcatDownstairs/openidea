@@ -222,7 +222,8 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     await debugAttachingToChild(config, { show, prepared: true });
     return;
   }
-  // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
+  // An Xcode scheme: lldb-dap attaches to the app launched suspended on the simulator, or
+  // launches a macOS app once it is built.
   if (config.kind === "xcode" && getAction("debug.attach")) {
     await debugXcodeApp(config, show);
     return;
