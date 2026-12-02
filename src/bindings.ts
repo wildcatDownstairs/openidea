@@ -2952,7 +2952,8 @@ export const commands = {
 } | null>("wsl_resolve", { path }),
 	/**
 	 *  The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
-	 *  Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+	 *  Project entry, cached in the app cache until Xcode changes; `None` without Xcode or elsewhere,
+	 *  and the wizard draws its own glyph.
 	 */
 	xcodeAppIcon: () => __TAURI_INVOKE<string | null>("xcode_app_icon"),
 	/**

@@ -489,12 +489,14 @@ pub(crate) async fn project_trust_remove_location(window: Window, path: PathBuf)
 }
 
 /// The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
-/// Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+/// Project entry, cached in the app cache until Xcode changes; `None` without Xcode or elsewhere,
+/// and the wizard draws its own glyph.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn xcode_app_icon() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
+pub async fn xcode_app_icon(app: tauri::AppHandle) -> Option<String> {
+    let cache = app.path().app_cache_dir().ok().map(|dir| dir.join("xcode-icon"));
+    tauri::async_runtime::spawn_blocking(move || crate::xcode_icon::data_url(cache.as_deref())).await.ok().flatten()
 }
 
 ide_command::desktop_domain!(
