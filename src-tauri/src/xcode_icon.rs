@@ -55,6 +55,8 @@ pub fn cache_key(app: &Path) -> Option<String> {
     let modified = std::fs::metadata(app.join("Contents/Info.plist")).ok()?.modified().ok()?;
     let nanos = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let mut hasher = blake3::Hasher::new();
+    // How the icon is rendered: bump when that changes, so cached icons are rendered again.
+    hasher.update(b"trimmed-64");
     hasher.update(app.as_os_str().as_encoded_bytes());
     hasher.update(&nanos.to_le_bytes());
     Some(hasher.finalize().to_hex()[..16].to_owned())
@@ -81,43 +83,84 @@ pub fn cached_png(dir: &Path, app: &Path, render: impl FnOnce(&Path) -> Option<V
     Some(png)
 }
 
+/// The smallest box (`x0, y0, x1, y1`, exclusive ends, rows top down) holding the visible pixels of
+/// an RGBA image, or `None` when all are transparent. App icons sit on a grid with a transparent
+/// margin (the body is ~824 of 1024 px); without it the icon matches the brand logos beside it.
+pub fn opaque_bounds(rgba: &[u8], width: usize, height: usize, stride: usize) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for y in 0..height {
+        for x in 0..width {
+            // Faint shadow pixels don't count.
+            if rgba.get(y * stride + x * 4 + 3).copied().unwrap_or(0) > 24 {
+                let b = bounds.get_or_insert((x, y, x + 1, y + 1));
+                *b = (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1));
+            }
+        }
+    }
+    bounds
+}
+
 #[cfg(target_os = "macos")]
 fn render(app: &Path) -> Option<Vec<u8>> {
     use objc2::AnyThread;
+    use objc2::rc::Retained;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext,
-        NSWorkspace,
+        NSImage, NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
+    /// `icon`'s `from` part (`ZERO` = all of it) drawn into a `pixels`-square bitmap.
+    fn draw(icon: &NSImage, pixels: isize, from: NSRect) -> Option<Retained<NSBitmapImageRep>> {
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                pixels,
+                pixels,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                0,
+                0,
+            )
+        }?;
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        let size = pixels as f64;
+        icon.drawInRect_fromRect_operation_fraction(
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size, size)),
+            from,
+            NSCompositingOperation::Copy,
+            1.0,
+        );
+        context.flushGraphics();
+        NSGraphicsContext::restoreGraphicsState_class();
+        Some(rep)
+    }
+
+    /// Size the margin is measured at.
+    const SCAN: isize = 256;
     let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&app.to_string_lossy()));
-    let rep = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            PIXELS,
-            PIXELS,
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            0,
-            0,
-        )
-    }?;
-    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&context));
-    let size = PIXELS as f64;
-    icon.drawInRect_fromRect_operation_fraction(
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size, size)),
-        NSRect::ZERO,
-        NSCompositingOperation::Copy,
-        1.0,
-    );
-    context.flushGraphics();
-    NSGraphicsContext::restoreGraphicsState_class();
+    // Image points = scan pixels, so the box below is also the part to draw.
+    icon.setSize(NSSize::new(SCAN as f64, SCAN as f64));
+    let scan = draw(&icon, SCAN, NSRect::ZERO)?;
+    let (stride, data) = (scan.bytesPerRow() as usize, scan.bitmapData());
+    if data.is_null() {
+        return None;
+    }
+    let side = SCAN as usize;
+    // SAFETY: the bitmap holds `bytesPerRow` × `pixelsHigh` bytes and outlives this borrow.
+    let rgba = unsafe { std::slice::from_raw_parts(data, stride * side) };
+    let (x0, y0, x1, y1) = opaque_bounds(rgba, side, side, stride)?;
+    // A square around the body's centre; image coordinates run bottom up.
+    let edge = (x1 - x0).max(y1 - y0) as f64;
+    let (cx, cy) = ((x0 + x1) as f64 / 2.0, SCAN as f64 - (y0 + y1) as f64 / 2.0);
+    let from = NSRect::new(NSPoint::new(cx - edge / 2.0, cy - edge / 2.0), NSSize::new(edge, edge));
+    let rep = draw(&icon, PIXELS, from)?;
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
     Some(png.to_vec())
 }
@@ -197,6 +240,19 @@ mod tests {
         // Nothing is cached when there is nothing to show.
         let none = cached_png(&tmp.path().join("other"), &app, |_| None);
         assert_eq!(none, None);
+    }
+
+    #[test]
+    fn finds_the_visible_part_of_an_icon() {
+        // 6×4 RGBA, stride padded to 28 bytes: visible pixels at (1,1) and (3,2).
+        let (w, h, stride) = (6, 4, 28);
+        let mut rgba = vec![0u8; stride * h];
+        rgba[stride + 4 + 3] = 255;
+        rgba[2 * stride + 3 * 4 + 3] = 200;
+        // A faint shadow pixel is ignored.
+        rgba[3 * stride + 5 * 4 + 3] = 10;
+        assert_eq!(opaque_bounds(&rgba, w, h, stride), Some((1, 1, 4, 3)));
+        assert_eq!(opaque_bounds(&vec![0; stride * h], w, h, stride), None);
     }
 
     #[test]
