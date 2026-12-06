@@ -895,7 +895,9 @@ describe("Incoming", () => {
   });
 
   it("M10: follows the UI's language", async () => {
-    mocks.svnIncomingRevisions.mockResolvedValue(ok([revision(A, 7, Date.now() - 8 * DAY)]));
+    // A fixed Wednesday: eight days back is in last week whatever day the test runs.
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+    mocks.svnIncomingRevisions.mockResolvedValue(ok([revision(A, 7, NOW - 8 * DAY)]));
     render(<SvnIncomingPanel />);
     await screen.findByText("change 7");
     expect(screen.getByText("Last Week")).toBeInTheDocument();
